@@ -4,24 +4,25 @@
 Messaging service to process new saves and updates of checklists for scoring. This listens for the specific subjects below and acts on them accordingly. It will save or update the scoring based on the Linq query in the classes.
 * openrmf.checklist.save.new
 * openrmf.checklist.save.update
+* openrmf.checklist.save.vulnerability.update
 * openrmf.checklist.delete
 * openrmf.score.read
 * openrmf.scores.system
 
 ## Running the NATS docker images
-* docker run --rm --name nats-main -p 4222:4222 -p 6222:6222 -p 8222:8222 nats:2.1.2-linux
-* this is the default and lets you run a NATS server version 2.x (as of 12/2019)
+* docker run --rm --name nats-main -p 4222:4222 -p 6222:6222 -p 8222:8222 nats:2.15.4-alpine3.25
+* this is the default and lets you run a NATS server version 2.x (as of 12/2026)
 * just runs in memory and no streaming (that is separate)
 
 ## What is required
-* .NET Core 3.1
-* running `dotnet add package NATS.Client` to add the package
-* dotnet restore to pull in all required libraries
-* The C# NATS client library available at https://github.com/nats-io/csharp-nats
+* .NET 10.x
+* `dotnet restore` to pull in the required libraries, including NATS.Net 3.3.1
+* Set `NATSSERVERURL` to the NATS server URL (defaults to the NATS client default if unset)
 
 ## Making your local Docker image
 * make build
-* make latest
+* make docker
+* make dockerhub
 
 ## creating the database user
 * ~/mongodb/bin/mongo 'mongodb://root:myp2ssw0rd@localhost'

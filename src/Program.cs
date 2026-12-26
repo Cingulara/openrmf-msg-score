@@ -2,8 +2,11 @@
 // Licensed under the GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007 license. See LICENSE file in the project root for full license information.
 using System;
 using System.Collections.Generic;
-using NATS.Client;
+using NATS.Client.Core;
+using NATS.Net;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using NLog;
 using NLog.Config;
 using openrmf_msg_score.Models;
@@ -19,7 +22,7 @@ namespace openrmf_msg_score
 {
     class Program
     {
-        static void Main(string[] args)
+        static async Task Main(string[] args)
         {
             // Configure MongoDB GUID serialization for legacy compatibility
             BsonSerializer.RegisterSerializer(new GuidSerializer(GuidRepresentation.CSharpLegacy));
@@ -56,110 +59,83 @@ namespace openrmf_msg_score
             }
             LogManager.ReconfigExistingLoggers();
 
-            // Create a new connection factory to create a connection.
-            ConnectionFactory cf = new ConnectionFactory();
-            // add the options for the server, reconnecting, and the handler events
-            Options opts = ConnectionFactory.GetDefaultOptions();
-            opts.MaxReconnect = -1;
-            opts.ReconnectWait = 2000;
-            opts.Name = "openrmf-msg-score";
-            opts.Url = Environment.GetEnvironmentVariable("NATSSERVERURL");
-            opts.AsyncErrorEventHandler += (sender, events) =>
+            await using var c = RecordGenerator.GetNATSClient();
+            await c.ConnectAsync();
+            using var shutdown = new CancellationTokenSource();
+            Console.CancelKeyPress += (sender, eventArgs) =>
             {
-                logger.Info("NATS client error. Server: {0}. Message: {1}. Subject: {2}", events.Conn.ConnectedUrl, events.Error, events.Subscription.Subject);
+                eventArgs.Cancel = true;
+                shutdown.Cancel();
             };
-
-            opts.ServerDiscoveredEventHandler += (sender, events) =>
-            {
-                logger.Info("A new server has joined the cluster: {0}", events.Conn.DiscoveredServers);
-            };
-
-            opts.ClosedEventHandler += (sender, events) =>
-            {
-                logger.Info("Connection Closed: {0}", events.Conn.ConnectedUrl);
-            };
-
-            opts.ReconnectedEventHandler += (sender, events) =>
-            {
-                logger.Info("Connection Reconnected: {0}", events.Conn.ConnectedUrl);
-            };
-
-            opts.DisconnectedEventHandler += (sender, events) =>
-            {
-                logger.Info("Connection Disconnected: {0}", events.Conn.ConnectedUrl);
-            };
-            
-            // Creates a live connection to the NATS Server with the above options
-            IConnection c = cf.CreateConnection(opts);
 
             // Setup a new Score record based on a new checklist uploaded
             // This is called from the Upload API to say "hey I have a new checklist, score it"
-            EventHandler<MsgHandlerEventArgs> newChecklistScore = (sender, natsargs) =>
+            Func<NatsMsg<byte[]>, Task> newChecklistScore = async message =>
             {
                 try {
                     // print the message
-                    logger.Info("New NATS subject: {0}", natsargs.Message.Subject);
-                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
-                    Artifact checklist = GetChecklist(c, Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info("New NATS subject: {0}", message.Subject);
+                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(message.Data));
+                    Artifact checklist = await GetChecklist(c, Encoding.UTF8.GetString(message.Data));
                     if (checklist != null) {
                         Score score = ScoringEngine.ScoreChecklistString(checklist.rawChecklist);
                         score.systemGroupId = checklist.systemGroupId;
                         score.stigType = checklist.stigType;
                         score.stigRelease = checklist.stigRelease;
-                        score.artifactId = GetInternalId(Encoding.UTF8.GetString(natsargs.Message.Data));
+                        score.artifactId = GetInternalId(Encoding.UTF8.GetString(message.Data));
                         score.hostName = checklist.hostName;
                         score.created = DateTime.Now;
                         logger.Info("Saving new score for artifactId {0}", score.artifactId.ToString());
-                        score.SaveScore();
+                        await score.SaveScore();
                         logger.Info("Score successfully saved for artifactId {0}", score.artifactId.ToString());
                     }
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error saving new scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error saving new scoring information for artifactId {0}", Encoding.UTF8.GetString(message.Data));
                 }
             };
 
             // Setup an updated Score record based on an updated checklist uploaded
             // This is called from the Upload API to say "hey I have an updated checklist, you may want to update your scoring"
-            EventHandler<MsgHandlerEventArgs> updateChecklistScore = (sender, natsargs) =>
+            Func<NatsMsg<byte[]>, Task> updateChecklistScore = async message =>
             {
                 try {
                     // print the message
-                    logger.Info("New NATS subject: {0}", natsargs.Message.Subject);
-                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
-                    Artifact checklist = GetChecklist(c, Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info("New NATS subject: {0}", message.Subject);
+                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(message.Data));
+                    Artifact checklist = await GetChecklist(c, Encoding.UTF8.GetString(message.Data));
                     if (checklist != null) {
                         Score score = ScoringEngine.ScoreChecklistString(checklist.rawChecklist);   
                         score.systemGroupId = checklist.systemGroupId;
                         score.stigType = checklist.stigType;
                         score.stigRelease = checklist.stigRelease;
                         score.created = checklist.created;
-                        score.artifactId = GetInternalId(Encoding.UTF8.GetString(natsargs.Message.Data));
+                        score.artifactId = GetInternalId(Encoding.UTF8.GetString(message.Data));
                         score.hostName = checklist.hostName;
                         score.updatedOn = DateTime.Now;
                         logger.Info("Saving updated score for artifactId {0}", score.artifactId.ToString());
-                        score.UpdateScore();
+                        await score.UpdateScore();
                         logger.Info("Score successfully updated for artifactId {0}", score.artifactId.ToString());
                     }
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(message.Data));
                 }
             };
 
             // Setup an updated Score record based on an updated vulnerability record uploaded
             // This is called from the Upload API to say "hey I have an updated checklist, you may want to update your scoring"
-            EventHandler<MsgHandlerEventArgs> updateSingleVulnerabilityScore = (sender, natsargs) =>
+            Func<NatsMsg<byte[]>, Task> updateSingleVulnerabilityScore = async message =>
             {
                 try {
                     // print the message
-                    logger.Info("New NATS subject: {0}", natsargs.Message.Subject);
-                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
-                    Dictionary<string, string> vulnAttributes = JsonConvert.DeserializeObject<Dictionary<string, string>>(Compression.DecompressString(Encoding.UTF8.GetString(natsargs.Message.Data)));
+                    logger.Info("New NATS subject: {0}", message.Subject);
+                    logger.Info("New NATS data: {0}",Encoding.UTF8.GetString(message.Data));
+                    Dictionary<string, string> vulnAttributes = JsonConvert.DeserializeObject<Dictionary<string, string>>(Compression.DecompressString(Encoding.UTF8.GetString(message.Data)));
                     if (vulnAttributes != null) {
-                        Artifact checklist = GetChecklist(c, vulnAttributes["artifactId"]);
+                        Artifact checklist = await GetChecklist(c, vulnAttributes["artifactId"]);
                         if (checklist != null) {
                             Score score = ScoringEngine.ScoreChecklistString(checklist.rawChecklist);   
                             score.systemGroupId = checklist.systemGroupId;
@@ -171,45 +147,45 @@ namespace openrmf_msg_score
                             score.updatedOn = DateTime.Now;
                             score.updatedBy = Guid.Parse(vulnAttributes["updatedBy"]);
                             logger.Info("Saving updated score for artifactId {0}", score.artifactId.ToString());
-                            score.UpdateScore();
+                            await score.UpdateScore();
                             logger.Info("Score successfully updated for artifactId {0}", score.artifactId.ToString());
                         }
                     }
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error saving updated scoring information for artifactId {0}", Encoding.UTF8.GetString(message.Data));
                 }
             };
 
             // Delete the score record and clean up the data
             // This is called from the Save API to say "hey I just deleted a checklist, clean up the scoring record"
-            EventHandler<MsgHandlerEventArgs> deleteChecklistScore = (sender, natsargs) =>
+            Func<NatsMsg<byte[]>, Task> deleteChecklistScore = async message =>
             {
                 try {
                     // print the message
-                    logger.Info(natsargs.Message.Subject);
-                    logger.Info(Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Info(message.Subject);
+                    logger.Info(Encoding.UTF8.GetString(message.Data));
                     Score score = new Score();
-                    score.artifactId = GetInternalId(Encoding.UTF8.GetString(natsargs.Message.Data));
+                    score.artifactId = GetInternalId(Encoding.UTF8.GetString(message.Data));
                     logger.Info("Deleting score for artifactId {0}", score.artifactId.ToString());
-                    score.RemoveScore();
+                    await score.RemoveScore();
                     logger.Info("Score deleted successfully for artifactId {0}", score.artifactId.ToString());
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error deleting scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error deleting scoring information for artifactId {0}", Encoding.UTF8.GetString(message.Data));
                 }
             };
 
             // Respond to a request to read the score
             // Called from the Read API when someone downloads a system checklist listing with the scores in it
-            EventHandler<MsgHandlerEventArgs> readChecklistScore = (sender, natsargs) =>
+            Func<NatsMsg<byte[]>, Task> readChecklistScore = async message =>
             {
                 try {
-                    logger.Info("OpenRMF Score Client: {0}", natsargs.Message.Subject);
-                    logger.Info("Score for Artifact: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
-                    if (!string.IsNullOrEmpty(Encoding.UTF8.GetString(natsargs.Message.Data))) {
+                    logger.Info("OpenRMF Score Client: {0}", message.Subject);
+                    logger.Info("Score for Artifact: {0}",Encoding.UTF8.GetString(message.Data));
+                    if (!string.IsNullOrEmpty(Encoding.UTF8.GetString(message.Data))) {
                         Score score = new Score();
                         Settings s = new Settings();
                         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBTYPE")) || Environment.GetEnvironmentVariable("DBTYPE").ToLower() == "mongo") {
@@ -218,7 +194,7 @@ namespace openrmf_msg_score
                         }
                         ScoreRepository _scoreRepo = new ScoreRepository(s);
                         logger.Info("Retrieving Score for artifactId {0}", score.artifactId.ToString());
-                        score = _scoreRepo.GetScorebyArtifact(Encoding.UTF8.GetString(natsargs.Message.Data)).GetAwaiter().GetResult();
+                        score = await _scoreRepo.GetScorebyArtifact(Encoding.UTF8.GetString(message.Data));
                         string msg = "";
                         if (score != null) {
                             // put into a JSON string
@@ -228,26 +204,26 @@ namespace openrmf_msg_score
                             msg = JsonConvert.SerializeObject(new Score());
                         }
                         // send the reply back to the calling request
-                        c.Publish(natsargs.Message.Reply, Encoding.UTF8.GetBytes(Compression.CompressString(msg)));
+                        await c.PublishAsync(message.ReplyTo, Encoding.UTF8.GetBytes(Compression.CompressString(msg)));
                         // flush the line
-                        c.Flush();
-                        logger.Info("Score successfully sent back for artifactId {0}", score.artifactId.ToString());
+                        await c.PingAsync();
+                        logger.Info("Score successfully sent back for artifactId {0}", Encoding.UTF8.GetString(message.Data));
                     }
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error reading scoring information for artifactId {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error reading scoring information for artifactId {0}", Encoding.UTF8.GetString(message.Data));
                 }
             };
 
             // Respond to a request to read the score
             // Called from the Read API when someone downloads a system checklist listing with the scores in it
-            EventHandler<MsgHandlerEventArgs> readSystemScores = (sender, natsargs) =>
+            Func<NatsMsg<byte[]>, Task> readSystemScores = async message =>
             {
                 try {
-                    logger.Info("OpenRMF Score Client: {0}", natsargs.Message.Subject);
-                    logger.Info("Getting Scores for System: {0}",Encoding.UTF8.GetString(natsargs.Message.Data));
-                    if (!string.IsNullOrEmpty(Encoding.UTF8.GetString(natsargs.Message.Data))) {
+                    logger.Info("OpenRMF Score Client: {0}", message.Subject);
+                    logger.Info("Getting Scores for System: {0}",Encoding.UTF8.GetString(message.Data));
+                    if (!string.IsNullOrEmpty(Encoding.UTF8.GetString(message.Data))) {
                         IEnumerable<Score> scores;
                         Settings s = new Settings();
                         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBTYPE")) || Environment.GetEnvironmentVariable("DBTYPE").ToLower() == "mongo") {
@@ -255,8 +231,8 @@ namespace openrmf_msg_score
                             s.Database = Environment.GetEnvironmentVariable("DB");
                         }
                         ScoreRepository _scoreRepo = new ScoreRepository(s);
-                        logger.Info("Retrieving Score for system {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
-                        scores = _scoreRepo.GetSystemScores(Encoding.UTF8.GetString(natsargs.Message.Data)).GetAwaiter().GetResult();
+                        logger.Info("Retrieving Score for system {0}", Encoding.UTF8.GetString(message.Data));
+                        scores = await _scoreRepo.GetSystemScores(Encoding.UTF8.GetString(message.Data));
                         string msg = "";
                         if (scores != null) {
                             // put into a JSON string
@@ -266,34 +242,71 @@ namespace openrmf_msg_score
                             msg = JsonConvert.SerializeObject(new List<Score>());
                         }
                         // send the reply back to the calling request
-                        c.Publish(natsargs.Message.Reply, Encoding.UTF8.GetBytes(Compression.CompressString(msg)));
+                        await c.PublishAsync(message.ReplyTo, Encoding.UTF8.GetBytes(Compression.CompressString(msg)));
                         // flush the line
-                        c.Flush();
-                        logger.Info("System Score Listing successfully sent back for system {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                        await c.PingAsync();
+                        logger.Info("System Score Listing successfully sent back for system {0}", Encoding.UTF8.GetString(message.Data));
                     }
                 }
                 catch (Exception ex) {
                     // log it here
-                    logger.Error(ex, "Error reading scoring information for system {0}", Encoding.UTF8.GetString(natsargs.Message.Data));
+                    logger.Error(ex, "Error reading scoring information for system {0}", Encoding.UTF8.GetString(message.Data));
                 }
             };
 
-            // The simple way to create an asynchronous subscriber
-            // is to simply pass the event in.  Messages will start
-            // arriving immediately.
             logger.Info("setting up the OpenRMF new score subscriptions");
-            IAsyncSubscription asyncNew = c.SubscribeAsync("openrmf.checklist.save.new", newChecklistScore);
+            await using var asyncNew = await c.Connection.SubscribeCoreAsync<byte[]>("openrmf.checklist.save.new");
             logger.Info("setting up the OpenRMF update score subscriptions");
-            IAsyncSubscription asyncUpdate = c.SubscribeAsync("openrmf.checklist.save.update", updateChecklistScore);
+            await using var asyncUpdate = await c.Connection.SubscribeCoreAsync<byte[]>("openrmf.checklist.save.update");
             logger.Info("Report Message Client: setting up the OpenRMF update single vulnerability subscriptions");
-            IAsyncSubscription asyncVulnerabilityUpdate = c.SubscribeAsync("openrmf.checklist.save.vulnerability.update", updateSingleVulnerabilityScore);
+            await using var asyncVulnerabilityUpdate = await c.Connection.SubscribeCoreAsync<byte[]>("openrmf.checklist.save.vulnerability.update");
             logger.Info("setting up the OpenRMF delete score subscriptions");
-            IAsyncSubscription asyncDelete = c.SubscribeAsync("openrmf.checklist.delete", deleteChecklistScore);
+            await using var asyncDelete = await c.Connection.SubscribeCoreAsync<byte[]>("openrmf.checklist.delete");
             logger.Info("setting up the OpenRMF score read subscription");
-            IAsyncSubscription asyncRead = c.SubscribeAsync("openrmf.score.read", readChecklistScore);
+            await using var asyncRead = await c.Connection.SubscribeCoreAsync<byte[]>("openrmf.score.read");
             logger.Info("setting up the OpenRMF score read subscription");
-            IAsyncSubscription asyncSystemRead = c.SubscribeAsync("openrmf.scores.system", readSystemScores);
+            await using var asyncSystemRead = await c.Connection.SubscribeCoreAsync<byte[]>("openrmf.scores.system");
+            await c.PingAsync();
             logger.Info("OpenRMF subscriptions set successfully!");
+            try
+            {
+                await Task.WhenAll(
+                    ProcessMessages(asyncNew, newChecklistScore, shutdown, logger),
+                    ProcessMessages(asyncUpdate, updateChecklistScore, shutdown, logger),
+                    ProcessMessages(asyncVulnerabilityUpdate, updateSingleVulnerabilityScore, shutdown, logger),
+                    ProcessMessages(asyncDelete, deleteChecklistScore, shutdown, logger),
+                    ProcessMessages(asyncRead, readChecklistScore, shutdown, logger),
+                    ProcessMessages(asyncSystemRead, readSystemScores, shutdown, logger));
+            }
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+            {
+                logger.Info("Shutting down NATS subscriptions");
+            }
+        }
+
+        internal static async Task ProcessMessages(INatsSub<byte[]> subscription, Func<NatsMsg<byte[]>, Task> handler, CancellationTokenSource shutdown, Logger logger)
+        {
+            try
+            {
+                await foreach (var message in subscription.Msgs.ReadAllAsync(shutdown.Token))
+                {
+                    try
+                    {
+                        message.EnsureSuccess();
+                        await handler(message);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error(ex, "Error processing NATS message on {0}", message.Subject);
+                    }
+                }
+                if (!shutdown.IsCancellationRequested)
+                    throw new InvalidOperationException("NATS subscription ended unexpectedly");
+            }
+            finally
+            {
+                shutdown.Cancel();
+            }
         }
 
         /// <summary>
@@ -316,21 +329,19 @@ namespace openrmf_msg_score
         /// <param name="conn">The database connection</param>
         /// <param name="id">The id of the checklist record to return</param>
         /// <returns>A checklist record, if found</returns>
-        private static Artifact GetChecklist(IConnection conn, string id){
+        private static async Task<Artifact> GetChecklist(NatsClient conn, string id){
             try {
-                Artifact art = new Artifact();
-                Msg reply = conn.Request("openrmf.checklist.read", Encoding.UTF8.GetBytes(id), 10000); // publish to get this Artifact checklist back via ID
-                // save the reply and get back the checklist to score
-                if (reply != null) {
-                    art = JsonConvert.DeserializeObject<Artifact>(Compression.DecompressString(Encoding.UTF8.GetString(reply.Data)));
-                    return art;
-                }
-                return art;
+                var reply = await conn.RequestAsync<byte[], byte[]>("openrmf.checklist.read", Encoding.UTF8.GetBytes(id),
+                    replyOpts: new NatsSubOpts { Timeout = TimeSpan.FromSeconds(10), ThrowIfNoResponders = true });
+                reply.EnsureSuccess();
+                if (reply.Data == null || reply.Data.Length == 0)
+                    throw new InvalidOperationException("Checklist response was empty");
+                return JsonConvert.DeserializeObject<Artifact>(Compression.DecompressString(Encoding.UTF8.GetString(reply.Data)));
             }
             catch (Exception ex) {
                 Console.WriteLine(string.Format("openrmf-msg-score Error in GetChecklist with Artifact id {0}. Message: {1}",
                     id, ex.Message));
-                throw ex;
+                throw;
             }
         }
 
