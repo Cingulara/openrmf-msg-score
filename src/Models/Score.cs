@@ -1,6 +1,7 @@
 // Copyright (c) Cingulara LLC 2025 and Tutela LLC 2025. All rights reserved.
 // Licensed under the GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007 license. See LICENSE file in the project root for full license information.
 using System;
+using System.Threading.Tasks;
 using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.Bson;
 using openrmf_msg_score.Data;
@@ -62,7 +63,7 @@ namespace openrmf_msg_score.Models
 
         #endregion
 
-        public async void SaveScore () {
+        public async Task SaveScore () {
             try {
                 Settings s = new Settings();
                 if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBTYPE")) || Environment.GetEnvironmentVariable("DBTYPE").ToLower() == "mongo") {
@@ -75,11 +76,11 @@ namespace openrmf_msg_score.Models
             }
             catch (Exception ex) {
                 Console.WriteLine(string.Format("Error Saving Score for {0}. {1}", this.title, ex.Message));
-                throw ex;
+                throw;
             }
         }
 
-        public async void UpdateScore () {
+        public async Task UpdateScore () {
             try {
                 Settings s = new Settings();
                 if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBTYPE")) || Environment.GetEnvironmentVariable("DBTYPE").ToLower() == "mongo") {
@@ -92,11 +93,11 @@ namespace openrmf_msg_score.Models
             }
             catch (Exception ex) {
                 Console.WriteLine(string.Format("Error Updating Score for {0}. {1}", this.title, ex.Message));
-                throw ex;
+                throw;
             }
         }
 
-        public async void RemoveScore () {
+        public async Task RemoveScore () {
             try {
                 Settings s = new Settings();
                 if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBTYPE")) || Environment.GetEnvironmentVariable("DBTYPE").ToLower() == "mongo") {
@@ -109,7 +110,7 @@ namespace openrmf_msg_score.Models
             }
             catch (Exception ex) {
                 Console.WriteLine(string.Format("Error Removing Score for {0}. {1}", this.artifactId.ToString(), ex.Message));
-                throw ex;
+                throw;
             }
         }
 
