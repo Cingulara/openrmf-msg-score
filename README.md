@@ -20,7 +20,6 @@ Messaging service to process new saves and updates of checklists for scoring. Th
 * Set `NATSSERVERURL` to the NATS server URL (defaults to the NATS client default if unset)
 
 ## Making your local Docker image
-* make build
 * make docker
 * make dockerhub
 
